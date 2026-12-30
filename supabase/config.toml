@@ -15,3 +15,12 @@ port = 54323
 # Function for generating personalized technique recommendations
 [functions.generate-technique-recommendations]
 verify_jwt = true
+
+[functions.notification-preferences]
+verify_jwt = true
+
+[functions.register-push-token]
+verify_jwt = true
+
+[functions.process-notification-queue]
+verify_jwt = false
