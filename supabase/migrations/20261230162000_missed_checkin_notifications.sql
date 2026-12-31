@@ -243,6 +243,9 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.queue_notification(uuid, text, text, text, jsonb, timestamptz, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.queue_notification(uuid, text, text, text, jsonb, timestamptz, text) TO service_role;
+
 CREATE OR REPLACE FUNCTION public.enqueue_missed_checkin_reminders()
 RETURNS integer
 LANGUAGE plpgsql
@@ -291,8 +294,8 @@ BEGIN
         FROM public.notification_jobs nj
         WHERE nj.user_id = c.user_id
           AND nj.notification_type = 'missed_checkin'
-          AND nj.status IN ('pending', 'processing', 'sent')
-          AND nj.created_at >= now() - make_interval(hours => c.cooldown_hours)
+          AND nj.status IN ('pending', 'processing', 'sent', 'failed')
+          AND COALESCE(nj.last_attempt_at, nj.created_at) >= now() - make_interval(hours => c.cooldown_hours)
       )
   ),
   inserted AS (
@@ -325,6 +328,46 @@ BEGIN
   RETURN v_created_count;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.enqueue_missed_checkin_reminders() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enqueue_missed_checkin_reminders() TO service_role;
+
+CREATE OR REPLACE FUNCTION public.invoke_notification_queue_processor()
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_functions_url text := current_setting('app.settings.supabase_functions_url', true);
+  v_scheduler_secret text := current_setting('app.settings.notification_queue_scheduler_secret', true);
+  v_request_id bigint;
+BEGIN
+  IF v_functions_url IS NULL OR btrim(v_functions_url) = '' THEN
+    RAISE EXCEPTION 'Missing app.settings.supabase_functions_url setting';
+  END IF;
+
+  IF v_scheduler_secret IS NULL OR btrim(v_scheduler_secret) = '' THEN
+    RAISE EXCEPTION 'Missing app.settings.notification_queue_scheduler_secret setting';
+  END IF;
+
+  EXECUTE
+    'SELECT net.http_post(url := $1, headers := $2, body := $3)'
+  INTO v_request_id
+  USING
+    format('%s/process-notification-queue', rtrim(v_functions_url, '/')),
+    jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-scheduler-secret', v_scheduler_secret
+    ),
+    '{}'::jsonb;
+
+  RETURN v_request_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.invoke_notification_queue_processor() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.invoke_notification_queue_processor() TO service_role;
 
 -- Ensure users have a preferences row shortly after profile creation
 CREATE OR REPLACE FUNCTION public.ensure_user_notification_preferences()
@@ -363,6 +406,13 @@ BEGIN
       RAISE NOTICE 'pg_cron extension unavailable: %', SQLERRM;
   END;
 
+  BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_net;
+  EXCEPTION
+    WHEN OTHERS THEN
+      RAISE NOTICE 'pg_net extension unavailable: %', SQLERRM;
+  END;
+
   IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_cron') THEN
     IF EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'enqueue-missed-checkin-reminders-hourly') THEN
       PERFORM cron.unschedule((SELECT jobid FROM cron.job WHERE jobname = 'enqueue-missed-checkin-reminders-hourly' LIMIT 1));
@@ -373,6 +423,18 @@ BEGIN
       '10 * * * *',
       $$SELECT public.enqueue_missed_checkin_reminders();$$
     );
+
+    IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_net') THEN
+      IF EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'process-notification-queue-every-5-minutes') THEN
+        PERFORM cron.unschedule((SELECT jobid FROM cron.job WHERE jobname = 'process-notification-queue-every-5-minutes' LIMIT 1));
+      END IF;
+
+      PERFORM cron.schedule(
+        'process-notification-queue-every-5-minutes',
+        '*/5 * * * *',
+        $$SELECT public.invoke_notification_queue_processor();$$
+      );
+    END IF;
   END IF;
 END;
 $$;

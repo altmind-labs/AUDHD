@@ -24,3 +24,4 @@ verify_jwt = true
 
 [functions.process-notification-queue]
 verify_jwt = false
+# Requires NOTIFICATION_QUEUE_SCHEDULER_SECRET and only accepts POST with x-scheduler-secret.

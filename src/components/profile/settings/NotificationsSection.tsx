@@ -30,7 +30,7 @@ const NotificationsSection = () => {
     {
       id: 'pushNotifications',
       title: 'Push Notifications',
-      description: 'Allow reminders and updates on your registered devices',
+      description: 'Allow reminders and updates on devices registered through the mobile app or another push-capable client',
       icon: <Smartphone className="h-5 w-5 text-muted-foreground" />,
     },
     {
