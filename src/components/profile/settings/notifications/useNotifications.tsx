@@ -1,74 +1,115 @@
-
-import { useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useToast } from '@/components/ui/use-toast';
-
-type NotificationSettings = {
-  newTechniques: boolean;
-  assessmentReminders: boolean;
-  chatResponses: boolean;
-  newsletterUpdates: boolean;
-  systemAnnouncements: boolean;
-};
+import { useAuth } from '@/contexts/AuthContext';
+import { supabase } from '@/integrations/supabase/client';
+import {
+  defaultSettings,
+  mapClientPreferencesToServer,
+  mapServerPreferencesToClient,
+  type NotificationSettings,
+} from './notificationPreferenceMapper';
 
 export const useNotifications = () => {
+  const { user } = useAuth();
   const { toast } = useToast();
-  
-  // Initial notification settings
-  const [notifications, setNotifications] = useState<NotificationSettings>({
-    newTechniques: true,
-    assessmentReminders: true,
-    chatResponses: false,
-    newsletterUpdates: true,
-    systemAnnouncements: true,
+
+  const [notifications, setNotifications] = useState<NotificationSettings>(defaultSettings);
+  const [emailFrequency, setEmailFrequency] = useState('realtime');
+  const [missedCheckInInactivityHours, setMissedCheckInInactivityHours] = useState(24);
+
+  const preferencesQuery = useQuery({
+    queryKey: ['notificationPreferences', user?.id],
+    enabled: !!user,
+    queryFn: async () => {
+      const { data, error } = await supabase.functions.invoke('notification-preferences', {
+        method: 'GET',
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      return data;
+    },
   });
 
-  const [emailFrequency, setEmailFrequency] = useState('realtime');
-  
-  // Simulating saving the notification preferences
+  useEffect(() => {
+    if (!preferencesQuery.data) {
+      return;
+    }
+
+    const mapped = mapServerPreferencesToClient(preferencesQuery.data);
+    setNotifications(mapped.notifications);
+    setEmailFrequency(mapped.emailFrequency);
+    setMissedCheckInInactivityHours(mapped.missedCheckInInactivityHours);
+  }, [preferencesQuery.data]);
+
   const updateNotificationsMutation = useMutation({
-    mutationFn: async (settings: NotificationSettings) => {
-      // In a real implementation, this would make a call to update the user's preferences in the database
-      // For now, we'll just simulate a delay
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      // Simulate API call
-      return settings;
+    mutationFn: async () => {
+      const { data, error } = await supabase.functions.invoke('notification-preferences', {
+        body: mapClientPreferencesToServer(
+          notifications,
+          emailFrequency,
+          missedCheckInInactivityHours,
+        ),
+      });
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      return data;
     },
     onSuccess: (data) => {
-      setNotifications(data);
+      const mapped = mapServerPreferencesToClient(data);
+      setNotifications(mapped.notifications);
+      setEmailFrequency(mapped.emailFrequency);
+      setMissedCheckInInactivityHours(mapped.missedCheckInInactivityHours);
+
       toast({
-        title: "Notification Preferences Updated",
-        description: "Your notification settings have been saved successfully.",
+        title: 'Notification Preferences Updated',
+        description: 'Your notification settings have been saved successfully.',
       });
     },
     onError: (error) => {
-      console.error("Error updating notification settings:", error);
+      console.error('Error updating notification settings:', error);
       toast({
-        title: "Update Failed",
-        description: "There was an error saving your notification preferences. Please try again.",
-        variant: "destructive",
+        title: 'Update Failed',
+        description: 'There was an error saving your notification preferences. Please try again.',
+        variant: 'destructive',
       });
-    }
+    },
   });
 
   const handleToggle = (setting: keyof NotificationSettings) => {
-    setNotifications(prev => ({
+    setNotifications((prev) => ({
       ...prev,
-      [setting]: !prev[setting]
+      [setting]: !prev[setting],
     }));
   };
 
   const handleSaveSettings = () => {
-    updateNotificationsMutation.mutate(notifications);
+    if (!user) {
+      toast({
+        title: 'Sign in required',
+        description: 'Please sign in to save notification preferences.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    updateNotificationsMutation.mutate();
   };
 
   return {
     notifications,
     emailFrequency,
     setEmailFrequency,
+    missedCheckInInactivityHours,
+    setMissedCheckInInactivityHours,
     handleToggle,
     handleSaveSettings,
-    isPending: updateNotificationsMutation.isPending
+    isPending: updateNotificationsMutation.isPending || preferencesQuery.isLoading,
   };
 };
